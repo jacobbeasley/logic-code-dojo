@@ -4,7 +4,8 @@ import { PUZZLES } from "../data/dojo-puzzles.js";
 import { gameAudio } from "../audio.js";
 import { drawHeroSprite, assetUrl } from "../sprites.js";
 import { createProfile, deleteProfile, selectProfile } from "../storage.js";
-import { canShowMobileInstallButton, hasNativeInstallPrompt, triggerPwaInstall, onPwaStateChange } from "../pwa.js";
+import { canShowMobileInstallButton,
+  canShowArcadeReturnButton, hasNativeInstallPrompt, triggerPwaInstall, onPwaStateChange } from "../pwa.js";
 
 function esc(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -65,7 +66,14 @@ export function renderProfileScreen(rootEl, ctx) {
             <h1 class="game-logo">🥋 ${esc(GAME_CONFIG.title)} 🥋</h1>
             <p class="game-tagline">${esc(GAME_CONFIG.tagline)}</p>
             <canvas id="titleBannerCanvas" class="banner-canvas" width="520" height="76"></canvas>
-            ${canShowMobileInstallButton() ? `<div style="margin-top:10px;display:flex;justify-content:center;"><button type="button" class="btn btn-gold btn-sm" id="btnInstallPwa">📲 Install App</button></div>` : ""}
+            ${
+              canShowMobileInstallButton() || canShowArcadeReturnButton()
+                ? `<div style="margin-top:10px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+                     ${canShowMobileInstallButton() ? `<button type="button" class="btn btn-gold btn-sm" id="btnInstallPwa">📲 Install App</button>` : ""}
+                     ${canShowArcadeReturnButton() ? `<a class="btn btn-sm" href="/family-quest-arcade/" style="text-decoration:none;">🕹️ All Apps</a>` : ""}
+                   </div>`
+                : ""
+            }
           </div>
 
           <div class="pixel-panel" style="padding:14px;">
