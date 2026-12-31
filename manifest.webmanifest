@@ -1,0 +1,17 @@
+{
+  "id": "/logic-code-dojo/",
+  "name": "Logic & Code Dojo",
+  "short_name": "Code Dojo",
+  "description": "Snap Scratch-style drag-and-drop code blocks to guide 8-bit heroes through loops, conditionals, debugging & functions!",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f0e1",
+  "theme_color": "#1b2a4a",
+  "icons": [
+    { "src": "./assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
