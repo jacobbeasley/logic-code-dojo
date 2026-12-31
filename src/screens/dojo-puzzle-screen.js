@@ -2,6 +2,7 @@ import { getPuzzle, PUZZLES } from "../data/dojo-puzzles.js";
 import { BLOCK_CATALOG, executeBlockProgram } from "../block-engine.js";
 import { getHero } from "../data/heroes.js";
 import { gameAudio } from "../audio.js";
+import { gameTts } from "../tts.js";
 import { drawHeroSprite, drawMonsterSprite, drawStarIcon } from "../sprites.js";
 import { updateProfile } from "../storage.js";
 import { launchConfettiShower, launchFlyingStar } from "../effects.js";
@@ -18,6 +19,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
   const monsterSprite = { sprite: "./assets/sprites/monsters/sleepy-teddy.png", color: "#a86b3e", accent: "#5e9ed6" };
 
   gameAudio.playBgm("./assets/music/nursery.mp3");
+  gameTts.speak(`${puzzle.title}. ${puzzle.goal}`);
 
   const STEP_MS = 440;
   let program = [...(puzzle.initialProgram || [])];
@@ -49,6 +51,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         <div class="hud-group">
           <span class="hud-pill">Par ≤ ${puzzle.par} blocks</span>
           <span class="hud-pill hud-star-pill" id="hudStarCounter">★ ${prof.totalStars}</span>
+          <button type="button" class="btn btn-icon" id="btnVoice" title="Toggle Voice Read-Aloud">${state.settings.voiceEnabled !== false ? "🗣️ON" : "🗣️OFF"}</button>
           <button type="button" class="btn btn-icon" id="btnSfx">${state.settings.sfxMuted ? "🔇" : "🔊"}</button>
           <button type="button" class="btn btn-icon" id="btnBgm">${state.settings.bgmEnabled ? "🎵ON" : "🎵OFF"}</button>
         </div>
@@ -116,6 +119,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
     `;
 
     rootEl.querySelector("#btnBackDojo")?.addEventListener("click", () => { clearTimers(); gameAudio.playBack(); ctx.goMap(); });
+    rootEl.querySelector("#btnVoice")?.addEventListener("click", () => { ctx.toggleVoice(); render(); });
     rootEl.querySelector("#btnSfx")?.addEventListener("click", () => { ctx.toggleSfx(); render(); });
     rootEl.querySelector("#btnBgm")?.addEventListener("click", () => { ctx.toggleBgm("./assets/music/nursery.mp3"); render(); });
     rootEl.querySelector("#btnResetCode")?.addEventListener("click", () => {
@@ -130,6 +134,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
       gameAudio.playClick();
       const firstBlock = BLOCK_CATALOG[puzzle.solution[0]]?.label || "";
       statusMsg = `💡 Hint: Try starting with "${firstBlock}" (Par: ${puzzle.par} blocks)!`;
+      gameTts.speak(`Hint: Try starting with ${firstBlock}`);
       render();
     });
     rootEl.querySelector("#btnRunCode")?.addEventListener("click", runProgram);
@@ -237,6 +242,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
             running = false;
             activeBlockIdx = -1;
             statusMsg = result.reason;
+            gameTts.speak(result.reason);
             if (result.won) {
               syncRunHud();
               handleWin();

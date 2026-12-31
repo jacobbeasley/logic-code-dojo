@@ -55,6 +55,7 @@ export function renderProfileScreen(rootEl, ctx) {
       <div class="hud-bar">
         <div class="hud-group"><span class="hud-title">🥋 ${esc(GAME_CONFIG.title)}</span></div>
         <div class="hud-group">
+          <button type="button" class="btn btn-icon" id="btnToggleVoice">${state.settings.voiceEnabled !== false ? "🗣️ Voice:ON" : "🗣️ Voice:OFF"}</button>
           <button type="button" class="btn btn-icon" id="btnToggleSfx">${state.settings.sfxMuted ? "🔇 SFX" : "🔊 SFX"}</button>
           <button type="button" class="btn btn-icon" id="btnToggleBgm">${state.settings.bgmEnabled ? "🎵 BGM:ON" : "🎵 BGM:OFF"}</button>
         </div>
@@ -163,6 +164,7 @@ export function renderProfileScreen(rootEl, ctx) {
       </div>
     `;
 
+    rootEl.querySelector("#btnToggleVoice")?.addEventListener("click", () => { ctx.toggleVoice(); render(); });
     rootEl.querySelector("#btnToggleSfx")?.addEventListener("click", () => { ctx.toggleSfx(); render(); });
     rootEl.querySelector("#btnToggleBgm")?.addEventListener("click", () => { ctx.toggleBgm("./assets/music/menu.mp3"); render(); });
     rootEl.querySelector("#btnBrowseHof")?.addEventListener("click", () => { gameAudio.playClick(); ctx.openHallOfFameModal(); });

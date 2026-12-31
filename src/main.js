@@ -3,6 +3,7 @@ import { HEROES, getHero } from "./data/heroes.js";
 import { PUZZLES } from "./data/dojo-puzzles.js";
 import { loadState, getActiveProfile, selectProfile, updateSettings, setResumeScene } from "./storage.js";
 import { gameAudio } from "./audio.js";
+import { gameTts } from "./tts.js";
 import { preloadSprites, assetUrl } from "./sprites.js";
 import { initPwa } from "./pwa.js";
 import { renderProfileScreen } from "./screens/profile-screen.js";
@@ -20,6 +21,7 @@ let state = loadState();
 let currentCleanup = null;
 
 gameAudio.applySettings(state.settings);
+gameTts.setEnabled(state.settings.voiceEnabled !== false);
 initPwa();
 window.addEventListener("pointerdown", () => gameAudio.unlock(), { once: true, passive: true });
 window.addEventListener("keydown", () => gameAudio.unlock(), { once: true, passive: true });
@@ -32,6 +34,7 @@ preloadSprites([
 ]);
 
 function mount(fn, ...args) {
+  gameTts.stop();
   if (typeof currentCleanup === "function") { currentCleanup(); currentCleanup = null; }
   modalRoot.innerHTML = "";
   currentCleanup = fn(appEl, ctx, ...args) || null;
@@ -71,8 +74,9 @@ function openHallOfFameModal() {
 const ctx = {
   config: GAME_CONFIG,
   getState: () => state,
-  refreshState: () => { state = loadState(); gameAudio.applySettings(state.settings); return state; },
+  refreshState: () => { state = loadState(); gameAudio.applySettings(state.settings); gameTts.setEnabled(state.settings.voiceEnabled !== false); return state; },
   getActiveProfile: () => getActiveProfile(state),
+  toggleVoice: () => { const next = state.settings.voiceEnabled === false; state = updateSettings({ voiceEnabled: next }); gameTts.setEnabled(next); if (next) gameAudio.playClick(); return state; },
   toggleSfx: () => { state = updateSettings({ sfxMuted: !state.settings.sfxMuted }); gameAudio.applySettings(state.settings); if (!state.settings.sfxMuted) gameAudio.playClick(); return state; },
   toggleBgm: (url) => { const next = !state.settings.bgmEnabled; state = updateSettings({ bgmEnabled: next }); gameAudio.applySettings(state.settings); if (next && url) gameAudio.playBgm(url); return state; },
   goHome: () => { state = setResumeScene({ screen: "home" }); mount(renderProfileScreen); },

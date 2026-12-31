@@ -13,7 +13,7 @@ export function defaultState() {
     version: 1,
     activeProfileId: null,
     resumeScene: { screen: "home" },
-    settings: { sfxMuted: false, bgmEnabled: false, voiceEnabled: false },
+    settings: { sfxMuted: false, bgmEnabled: false, voiceEnabled: true },
     profiles: [],
     hallOfFame: []
   };

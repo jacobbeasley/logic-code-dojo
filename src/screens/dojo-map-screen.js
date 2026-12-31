@@ -33,6 +33,7 @@ export function renderDojoMapScreen(rootEl, ctx) {
         <div class="hud-group">
           <span class="hud-pill">🥋 ${solvedCount}/${PUZZLES.length}</span>
           <span class="hud-pill hud-star-pill">★ ${prof.totalStars}</span>
+          <button type="button" class="btn btn-icon" id="btnVoice" title="Toggle Voice Read-Aloud">${state.settings.voiceEnabled !== false ? "🗣️ON" : "🗣️OFF"}</button>
           <button type="button" class="btn btn-icon" id="btnSfx">${state.settings.sfxMuted ? "🔇" : "🔊"}</button>
           <button type="button" class="btn btn-icon" id="btnBgm">${state.settings.bgmEnabled ? "🎵ON" : "🎵OFF"}</button>
         </div>
@@ -74,6 +75,7 @@ export function renderDojoMapScreen(rootEl, ctx) {
     `;
 
     rootEl.querySelector("#btnBackHome")?.addEventListener("click", () => { gameAudio.playBack(); ctx.goHome(); });
+    rootEl.querySelector("#btnVoice")?.addEventListener("click", () => { ctx.toggleVoice(); render(); });
     rootEl.querySelector("#btnSfx")?.addEventListener("click", () => { ctx.toggleSfx(); render(); });
     rootEl.querySelector("#btnBgm")?.addEventListener("click", () => { ctx.toggleBgm("./assets/music/menu.mp3"); render(); });
     rootEl.querySelector("#btnOpenHof")?.addEventListener("click", () => { gameAudio.playClick(); ctx.openHallOfFameModal(); });

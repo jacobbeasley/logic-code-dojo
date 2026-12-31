@@ -6,5 +6,5 @@ export const GAME_CONFIG = {
   cachePrefix: "lcd-pwa-",
   manifestId: "/logic-code-dojo/",
   defaultFriendlyPace: true,
-  defaultVoiceEnabled: false
+  defaultVoiceEnabled: true
 };
