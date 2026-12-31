@@ -1,5 +1,7 @@
 # Logic & Code Dojo 🥋💻
 
+![Gameplay Demo](./assets/demo.gif)
+
 An 8-bit RPG **Scratch-style drag-and-drop block coding** & computational logic academy aligned to **CSTA K–12 CS Standards** (Ages 11–18)!
 
 **[▶ Play Now on GitHub Pages](https://jacobbeasley.github.io/logic-code-dojo/)**
