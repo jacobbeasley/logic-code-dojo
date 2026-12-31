@@ -67,7 +67,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
 
       <div id="cutsceneNextChoices" hidden>
         <div style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:var(--teal-dark);margin-bottom:10px;">
-          ✓ Recorded in the Hall of Fame! You are an 8-Bit Story Explorer Superstar!
+          ✓ Recorded in the Hall of Fame! You are a Logic & Code Dojo Grandmaster!
         </div>
         <div class="hud-group" style="justify-content:center;">
           <button type="button" class="btn btn-primary" id="btnCutsceneMap" style="font-size:14px;">🗺 World Map</button>
@@ -85,7 +85,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
   const nextChoices = rootEl.querySelector("#cutsceneNextChoices");
 
   function startStarRoll() {
-    if (starTimer) return;
+    if (starTimer || starCounted >= targetStars) return;
     if (targetStars <= 0) { tallyEl.textContent = "★ 0"; return; }
     const stepMs = Math.max(35, Math.min(110, Math.floor(1400 / Math.max(1, targetStars))));
     starTimer = setInterval(() => {
@@ -176,7 +176,17 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
     rafId = requestAnimationFrame(drawCutscene);
   }
 
-  rootEl.querySelector("#btnSkipCutscene")?.addEventListener("click", () => { gameAudio.playClick(); skipped = true; startStarRoll(); });
+  const skipBtn = rootEl.querySelector("#btnSkipCutscene");
+  skipBtn?.addEventListener("click", () => {
+    if (skipped && starCounted >= targetStars) return;
+    gameAudio.playClick();
+    skipped = true;
+    if (starTimer) { clearInterval(starTimer); starTimer = null; }
+    starCounted = targetStars;
+    tallyEl.textContent = `★ ${targetStars}`;
+    skipBtn.disabled = true;
+    skipBtn.hidden = true;
+  });
 
   const saveHof = () => {
     if (hofSaved) return;
