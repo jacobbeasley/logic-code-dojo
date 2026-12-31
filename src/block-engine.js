@@ -52,25 +52,31 @@ export function executeBlockProgram(puzzle, program) {
   }
 
   function stepMove(blockIdx) {
-    const nx = x + DIRS[dir].dx;
-    const ny = y + DIRS[dir].dy;
+    const prevX = x, prevY = y;
+    const dx = DIRS[dir].dx, dy = DIRS[dir].dy;
+    const nx = x + dx;
+    const ny = y + dy;
     if (nx < 0 || ny < 0 || nx >= W || ny >= H || grid[ny][nx] === "#") {
-      trace.push({ x, y, dir: DIRS[dir].name, blockIdx, bump: true, msg: "Ouch! Bumped into a wall!", grid: grid.map((r) => r.join("")) });
+      trace.push({ x, y, fromX: x, fromY: y, dir: DIRS[dir].name, blockIdx, bump: true, bumpDx: dx, bumpDy: dy, action: "bump", msg: "Ouch! Bumped into a wall!", grid: grid.map((r) => r.join("")) });
       return { error: `Block #${blockIdx + 1} bumped into a wall! Try turning before moving.` };
     }
     if (grid[ny][nx] === "M") {
-      trace.push({ x, y, dir: DIRS[dir].name, blockIdx, bump: true, msg: "A silly monster is blocking the path!", grid: grid.map((r) => r.join("")) });
+      trace.push({ x, y, fromX: x, fromY: y, dir: DIRS[dir].name, blockIdx, bump: true, bumpDx: dx, bumpDy: dy, action: "bump", msg: "A silly monster is blocking the path!", grid: grid.map((r) => r.join("")) });
       return { error: `Block #${blockIdx + 1} ran into a monster! Toss a 🍔 Burger ahead first!` };
     }
     x = nx;
     y = ny;
     let msg = "Moved forward!";
+    let action = "move";
+    let gemPos = null;
     if (grid[y][x] === "G") {
       grid[y][x] = ".";
       gems++;
+      action = "gem";
+      gemPos = { x, y };
       msg = `Collected Gem (${gems}/${totalGems})!`;
     }
-    trace.push({ x, y, dir: DIRS[dir].name, blockIdx, msg, grid: grid.map((r) => r.join("")) });
+    trace.push({ x, y, fromX: prevX, fromY: prevY, dir: DIRS[dir].name, blockIdx, action, gemPos, msg, grid: grid.map((r) => r.join("")) });
     return null;
   }
 
@@ -78,10 +84,24 @@ export function executeBlockProgram(puzzle, program) {
     const nx = x + DIRS[dir].dx;
     const ny = y + DIRS[dir].dy;
     if (nx >= 0 && ny >= 0 && nx < W && ny < H && grid[ny][nx] === "M") {
+      const beforeGrid = grid.map((r) => r.join(""));
       grid[ny][nx] = ".";
-      trace.push({ x, y, dir: DIRS[dir].name, blockIdx, msg: "🍔 Monster caught the burger and ran off happily!", grid: grid.map((r) => r.join("")) });
+      trace.push({
+        x, y, fromX: x, fromY: y, dir: DIRS[dir].name, blockIdx,
+        action: "burger",
+        burgerTarget: { x: nx, y: ny, hitMonster: true },
+        beforeGrid,
+        msg: "🍔 Monster caught the burger and ran off happily!",
+        grid: grid.map((r) => r.join(""))
+      });
     } else {
-      trace.push({ x, y, dir: DIRS[dir].name, blockIdx, msg: "Tossed a burger into empty air!", grid: grid.map((r) => r.join("")) });
+      trace.push({
+        x, y, fromX: x, fromY: y, dir: DIRS[dir].name, blockIdx,
+        action: "burger",
+        burgerTarget: { x: Math.max(0, Math.min(W - 1, nx)), y: Math.max(0, Math.min(H - 1, ny)), hitMonster: false },
+        msg: "Tossed a burger into empty air!",
+        grid: grid.map((r) => r.join(""))
+      });
     }
   }
 
