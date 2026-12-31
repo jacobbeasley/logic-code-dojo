@@ -94,13 +94,42 @@ export function deleteProfile(profileId, customStorage) {
   return state;
 }
 
+function appendFamilyStarEvent(profile, prevStars, gameId, activity, customStorage) {
+  const delta = Number(profile.totalStars || 0) - Number(prevStars || 0);
+  if (delta <= 0) return;
+  const ts = new Date().toISOString();
+  if (!Array.isArray(profile.starHistory)) profile.starHistory = [];
+  profile.starHistory.push({ ts, delta, totalAfter: profile.totalStars, activity: activity || "Quest Milestone" });
+  if (profile.starHistory.length > 150) profile.starHistory = profile.starHistory.slice(-150);
+  const store = customStorage || (typeof globalThis !== "undefined" ? globalThis.localStorage : null);
+  if (!store) return;
+  try {
+    const raw = store.getItem("fqa_star_ledger_v1");
+    const parsed = raw ? JSON.parse(raw) : [];
+    const arr = Array.isArray(parsed) ? parsed : [];
+    arr.push({
+      ts,
+      player: profile.name || "Player",
+      heroId: profile.heroId || "erica",
+      gameId,
+      delta,
+      totalAfter: profile.totalStars,
+      activity: activity || "Quest Milestone"
+    });
+    store.setItem("fqa_star_ledger_v1", JSON.stringify(arr.slice(-600)));
+  } catch {}
+}
+
 export function updateProfile(profileId, updater, customStorage) {
   const state = loadState(customStorage);
   const profile = state.profiles.find((p) => p.id === profileId);
   if (!profile) return { state, profile: null };
+  const prevStars = Number(profile.totalStars || 0);
   updater(profile, state);
   profile.updatedAt = new Date().toISOString();
   profile.totalStars = Object.values(profile.solvedPuzzles || {}).reduce((s, v) => s + Number(v || 0), 0);
+  const solvedCount = Object.keys(profile.solvedPuzzles || {}).length;
+  appendFamilyStarEvent(profile, prevStars, "logic-code-dojo", `Coding Puzzle #${solvedCount}`, customStorage);
   saveState(state, customStorage);
   return { state, profile };
 }
