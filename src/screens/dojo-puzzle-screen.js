@@ -1,14 +1,33 @@
 import { getPuzzle, PUZZLES } from "../data/dojo-puzzles.js";
-import { BLOCK_CATALOG, executeBlockProgram } from "../block-engine.js";
+import {
+  BLOCK_CATALOG,
+  CONDITIONS,
+  UNTIL_CONDITIONS,
+  createBlock,
+  cloneBlocks,
+  countBlocks,
+  executeBlockProgram
+} from "../block-engine.js";
 import { getHero } from "../data/heroes.js";
 import { gameAudio } from "../audio.js";
 import { gameTts } from "../tts.js";
 import { drawHeroSprite, drawMonsterSprite, drawStarIcon } from "../sprites.js";
 import { updateProfile } from "../storage.js";
-import { launchConfettiShower, launchFlyingStar } from "../effects.js";
+import { launchConfettiShower } from "../effects.js";
 
 function esc(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function getDefaultInnerZone(block) {
+  if (!block) return null;
+  if (block.type === "repeat" || block.type === "repeat_until" || block.type === "repeat_var") {
+    return `${block.id}:body`;
+  }
+  if (block.type === "if_then" || block.type === "if_else") {
+    return `${block.id}:thenBody`;
+  }
+  return null;
 }
 
 export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
@@ -22,26 +41,239 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
   gameTts.speak(`${puzzle.title}. ${puzzle.goal}`);
 
   const STEP_MS = 440;
-  let program = [...(puzzle.initialProgram || [])];
+  let program = cloneBlocks(puzzle.initialProgram || []);
+  let fnBody = cloneBlocks(puzzle.initialFnBody || []);
+  const showFnBox = Boolean(puzzle.showFunctionBox || (puzzle.palette || []).includes("call_fn") || fnBody.length > 0);
+  const showVarHud = (puzzle.palette || []).some((t) => t === "set_var" || t === "change_var" || t === "repeat_var");
+
+  let activeTarget = "main";
   let running = false;
-  let activeBlockIdx = -1;
+  let activeBlockId = null;
+  let liveSteps = 1;
   let statusMsg = puzzle.goal;
-  let currentFrame = executeBlockProgram(puzzle, []).trace[0];
+  let currentFrame = executeBlockProgram(puzzle, [], []).trace[0];
   let stepStartedAt = performance.now();
   let runTimers = [];
   let rafId = null;
-  let floatingEffects = []; // { x, y, icon, startedAt, dur }
+  let floatingEffects = [];
+  let activeDragCleanup = null;
 
   function clearTimers() {
     runTimers.forEach((id) => clearTimeout(id));
     runTimers = [];
     running = false;
-    activeBlockIdx = -1;
+    activeBlockId = null;
+  }
+
+  // ===== Recursive AST tree helpers =====
+  function findBlockLocation(id, list) {
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (b.id === id) return { block: b, list, index: i };
+      if (Array.isArray(b.body)) {
+        const hit = findBlockLocation(id, b.body);
+        if (hit) return hit;
+      }
+      if (Array.isArray(b.thenBody)) {
+        const hit = findBlockLocation(id, b.thenBody);
+        if (hit) return hit;
+      }
+      if (Array.isArray(b.elseBody)) {
+        const hit = findBlockLocation(id, b.elseBody);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  function findBlockAnywhere(id) {
+    return findBlockLocation(id, program) || findBlockLocation(id, fnBody);
+  }
+
+  function containsBlockId(block, targetId) {
+    if (!block) return false;
+    if (block.id === targetId) return true;
+    const kids = [...(block.body || []), ...(block.thenBody || []), ...(block.elseBody || [])];
+    return kids.some((k) => containsBlockId(k, targetId));
+  }
+
+  function getZoneList(zoneKey) {
+    if (zoneKey === "main") return program;
+    if (zoneKey === "fn") return fnBody;
+    const [blkId, prop] = String(zoneKey || "").split(":");
+    if (!blkId || !prop) return null;
+    const loc = findBlockAnywhere(blkId);
+    if (!loc || !Array.isArray(loc.block[prop])) return null;
+    return loc.block[prop];
+  }
+
+  function ensureValidTarget() {
+    if (!getZoneList(activeTarget)) {
+      activeTarget = "main";
+    }
+  }
+
+  function isZoneInsideBlock(zoneKey, blockId) {
+    if (zoneKey === "main" || zoneKey === "fn") return false;
+    const [ownerId] = String(zoneKey).split(":");
+    const loc = findBlockAnywhere(blockId);
+    if (!loc) return false;
+    return containsBlockId(loc.block, ownerId);
+  }
+
+  function insertIntoZone(zoneKey, block, insertIdx = -1) {
+    const list = getZoneList(zoneKey) || program;
+    if (insertIdx >= 0 && insertIdx <= list.length) {
+      list.splice(insertIdx, 0, block);
+    } else {
+      list.push(block);
+    }
+  }
+
+  // ===== Render recursive C-block HTML =====
+  function renderDropZone(zoneKey, blocks, emptyText) {
+    const isTarget = activeTarget === zoneKey;
+    return `
+      <div class="dojo-drop-zone ${isTarget ? "dojo-zone-active" : ""}" data-drop-zone="${esc(zoneKey)}">
+        ${
+          blocks.length === 0
+            ? `<div class="dojo-zone-empty">${esc(emptyText)}</div>`
+            : blocks.map((b, i) => renderBlockNode(b, i, blocks.length)).join("")
+        }
+      </div>
+    `;
+  }
+
+  function renderBlockNode(b, idx, siblingCount) {
+    const def = BLOCK_CATALOG[b.type] || BLOCK_CATALOG.move;
+    const activeCls = b.id === activeBlockId ? "dojo-block-active" : "";
+
+    let headerControls = `<span>${esc(def.label)}</span>`;
+    if (b.type === "repeat") {
+      const opts = [2, 3, 4, 5, 6, 7, 8]
+        .map((n) => `<option value="${n}" ${Number(b.times) === n ? "selected" : ""}>${n}×</option>`)
+        .join("");
+      headerControls = `<span>🔁 Repeat</span><select class="dojo-block-select" data-param="times" data-blk="${b.id}" ${running ? "disabled" : ""}>${opts}</select><span>times</span>`;
+    } else if (b.type === "repeat_until") {
+      const opts = UNTIL_CONDITIONS
+        .map((c) => `<option value="${c.id}" ${b.cond === c.id ? "selected" : ""}>${esc(c.label)}</option>`)
+        .join("");
+      headerControls = `<span>🔄 Repeat Until</span><select class="dojo-block-select" data-param="cond" data-blk="${b.id}" ${running ? "disabled" : ""}>${opts}</select>`;
+    } else if (b.type === "if_then" || b.type === "if_else") {
+      const opts = CONDITIONS
+        .map((c) => `<option value="${c.id}" ${b.cond === c.id ? "selected" : ""}>${esc(c.label)}</option>`)
+        .join("");
+      headerControls = `<span>🌿 If</span><select class="dojo-block-select" data-param="cond" data-blk="${b.id}" ${running ? "disabled" : ""}>${opts}</select><span>Then</span>`;
+    } else if (b.type === "set_var") {
+      const opts = [1, 2, 3, 4, 5, 6]
+        .map((n) => `<option value="${n}" ${Number(b.value) === n ? "selected" : ""}>${n}</option>`)
+        .join("");
+      headerControls = `<span>📦 Set steps =</span><select class="dojo-block-select" data-param="value" data-blk="${b.id}" ${running ? "disabled" : ""}>${opts}</select>`;
+    } else if (b.type === "change_var") {
+      const opts = [
+        { v: 1, l: "+1" },
+        { v: 2, l: "+2" },
+        { v: -1, l: "-1" }
+      ]
+        .map((o) => `<option value="${o.v}" ${Number(b.delta) === o.v ? "selected" : ""}>${o.l}</option>`)
+        .join("");
+      headerControls = `<span>📦 Change steps by</span><select class="dojo-block-select" data-param="delta" data-blk="${b.id}" ${running ? "disabled" : ""}>${opts}</select>`;
+    }
+
+    const actions = `
+      <span class="dojo-block-actions">
+        <button type="button" data-up="${b.id}" class="btn" title="Move Up" ${idx === 0 || running ? "disabled" : ""}>▲</button>
+        <button type="button" data-down="${b.id}" class="btn" title="Move Down" ${idx === siblingCount - 1 || running ? "disabled" : ""}>▼</button>
+        <button type="button" data-del="${b.id}" class="btn btn-danger" title="Remove Block" ${running ? "disabled" : ""}>✕</button>
+      </span>
+    `;
+
+    // Container C-blocks
+    if (b.type === "repeat" || b.type === "repeat_until" || b.type === "repeat_var") {
+      const zoneKey = `${b.id}:body`;
+      return `
+        <div class="dojo-block ${activeCls}" data-block-id="${b.id}" style="background:${def.color};">
+          <div class="dojo-block-head">
+            <span class="dojo-block-title">
+              <span class="dojo-drag-handle" data-drag-block="${b.id}" title="Drag block">⋮⋮</span>
+              ${headerControls}
+            </span>
+            ${actions}
+          </div>
+          <div class="dojo-c-body">
+            ${renderDropZone(zoneKey, b.body || [], "+ Drop or Tap blocks to repeat!")}
+          </div>
+          <div class="dojo-c-foot">🔁 END REPEAT</div>
+        </div>
+      `;
+    }
+
+    if (b.type === "if_then") {
+      const thenKey = `${b.id}:thenBody`;
+      return `
+        <div class="dojo-block ${activeCls}" data-block-id="${b.id}" style="background:${def.color};">
+          <div class="dojo-block-head">
+            <span class="dojo-block-title">
+              <span class="dojo-drag-handle" data-drag-block="${b.id}" title="Drag block">⋮⋮</span>
+              ${headerControls}
+            </span>
+            ${actions}
+          </div>
+          <div class="dojo-c-body">
+            ${renderDropZone(thenKey, b.thenBody || [], "+ Drop or Tap blocks for THEN!")}
+          </div>
+          <div class="dojo-c-foot">🌿 END IF</div>
+        </div>
+      `;
+    }
+
+    if (b.type === "if_else") {
+      const thenKey = `${b.id}:thenBody`;
+      const elseKey = `${b.id}:elseBody`;
+      return `
+        <div class="dojo-block ${activeCls}" data-block-id="${b.id}" style="background:${def.color};">
+          <div class="dojo-block-head">
+            <span class="dojo-block-title">
+              <span class="dojo-drag-handle" data-drag-block="${b.id}" title="Drag block">⋮⋮</span>
+              ${headerControls}
+            </span>
+            ${actions}
+          </div>
+          <div class="dojo-c-body">
+            ${renderDropZone(thenKey, b.thenBody || [], "+ Drop or Tap blocks for THEN!")}
+          </div>
+          <div class="dojo-c-mid">
+            <span>🔀 ELSE</span>
+            <button type="button" class="dojo-target-badge" data-select-zone="${elseKey}">${activeTarget === elseKey ? "🎯 Target" : "+ Tap here"}</button>
+          </div>
+          <div class="dojo-c-body">
+            ${renderDropZone(elseKey, b.elseBody || [], "+ Drop or Tap blocks for ELSE!")}
+          </div>
+          <div class="dojo-c-foot">🌿 END IF-ELSE</div>
+        </div>
+      `;
+    }
+
+    // Simple statement block
+    return `
+      <div class="dojo-block ${activeCls}" data-block-id="${b.id}" style="background:${def.color};">
+        <div class="dojo-block-head">
+          <span class="dojo-block-title">
+            <span class="dojo-drag-handle" data-drag-block="${b.id}" title="Drag block">⋮⋮</span>
+            ${headerControls}
+          </span>
+          ${actions}
+        </div>
+      </div>
+    `;
   }
 
   function render() {
+    ensureValidTarget();
     const state = ctx.getState();
     const prof = ctx.getActiveProfile();
+    const totalBlocks = countBlocks(program, fnBody);
+
     rootEl.innerHTML = `
       <div class="hud-bar">
         <div class="hud-group">
@@ -50,6 +282,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         </div>
         <div class="hud-group">
           <span class="hud-pill">Par ≤ ${puzzle.par} blocks</span>
+          ${showVarHud ? `<span class="hud-pill" id="hudVarSteps" style="background:#e0f2fe;border-color:#0284c7;">📦 steps = ${liveSteps}</span>` : ""}
           <span class="hud-pill hud-star-pill" id="hudStarCounter">★ ${prof.totalStars}</span>
           <button type="button" class="btn btn-icon" id="btnVoice" title="Toggle Voice Read-Aloud">${state.settings.voiceEnabled !== false ? "🗣️ON" : "🗣️OFF"}</button>
           <button type="button" class="btn btn-icon" id="btnSfx">${state.settings.sfxMuted ? "🔇" : "🔊"}</button>
@@ -59,65 +292,65 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
 
       <div class="pixel-panel" style="padding:12px;margin-bottom:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <div id="dojoStatusMsg" style="font-family:var(--font-mono);font-size:13.5px;font-weight:900;color:var(--ink);">${esc(statusMsg)}</div>
+          <div id="dojoStatusMsg" style="font-family:var(--font-mono);font-size:13px;font-weight:900;color:var(--ink);">${esc(statusMsg)}</div>
           <div class="hud-group">
             <button type="button" class="btn btn-sm" id="btnHintCode">💡 Hint</button>
-            <button type="button" class="btn btn-sm" id="btnResetCode">↺ Clear</button>
+            <button type="button" class="btn btn-sm" id="btnResetCode">↺ Reset</button>
             <button type="button" class="btn btn-primary btn-sm" id="btnRunCode" ${running ? "disabled" : ""} style="font-size:14px;">▶ RUN CODE</button>
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;align-items:start;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(285px,1fr));gap:12px;align-items:start;">
           <div>
             <canvas id="dojoCanvas" class="chase-canvas" width="380" height="260" style="width:100%;height:auto;max-height:260px;"></canvas>
             <div style="font-family:var(--font-mono);font-size:12px;font-weight:900;margin:10px 0 6px;color:var(--ink-muted);">
-              🧱 SCRATCH BLOCK PALETTE (Drag or Tap to Snap!)
+              🧱 SCRATCH BLOCK PALETTE (Drag into any slot or Tap!)
             </div>
             <div id="blockPalette" style="display:flex;flex-wrap:wrap;gap:6px;">
               ${puzzle.palette
                 .map((type) => {
                   const b = BLOCK_CATALOG[type];
-                  return `<button type="button" draggable="true" data-add-block="${type}" class="btn btn-sm" style="background:${b.color};color:#fff;border-color:#1b2a4a;cursor:grab;">${esc(b.label)}</button>`;
+                  if (!b) return "";
+                  return `<button type="button" data-palette-type="${type}" class="dojo-palette-btn" style="background:${b.color};">${esc(b.label)}</button>`;
                 })
                 .join("")}
             </div>
+            <div style="font-size:11.5px;color:var(--ink-muted);margin-top:8px;line-height:1.4;">
+              💡 <strong>Tip:</strong> Drag blocks from the palette (or by their <code>⋮⋮</code> handle) right into <strong>Repeat</strong>, <strong>If/Else</strong>, or <strong>My Spell</strong> slots — or click any slot to make it the 🎯 Tap Target!
+            </div>
           </div>
 
-          <div id="codeWorkspace" class="pixel-panel-soft" style="padding:10px;min-height:240px;border:3px dashed #3b82f6;">
-            <div style="font-family:var(--font-mono);font-size:12px;font-weight:900;margin-bottom:8px;display:flex;justify-content:space-between;">
-              <span>⚡ YOUR SCRIPT (${program.length} blocks)</span>
-              <span style="color:var(--ink-muted);">Drop blocks here!</span>
-            </div>
-            <div style="background:#f59e0b;color:#1b2a4a;font-family:var(--font-mono);font-weight:900;font-size:12px;padding:6px 10px;border-radius:10px 10px 4px 4px;border:2px solid #1b2a4a;margin-bottom:6px;">
-              🏁 WHEN [▶ RUN CODE] CLICKED
-            </div>
-            <div id="codeStack" style="display:flex;flex-direction:column;gap:6px;">
-              ${
-                program.length === 0
-                  ? `<div style="padding:18px;text-align:center;color:var(--ink-muted);font-size:13px;">Drag or tap blocks from the palette to snap them here!</div>`
-                  : program
-                      .map((type, idx) => {
-                        const b = BLOCK_CATALOG[type] || BLOCK_CATALOG.move;
-                        const activeStyle = idx === activeBlockIdx ? "outline:4px solid #facc15;transform:scale(1.02);" : "";
-                        return `
-                          <div data-stack-idx="${idx}" style="display:flex;align-items:center;justify-content:space-between;gap:6px;background:${b.color};color:#fff;padding:7px 10px;border-radius:8px;border:2px solid #1b2a4a;font-family:var(--font-mono);font-size:12.5px;font-weight:900;${activeStyle}">
-                            <span>${idx + 1}. ${esc(b.label)}</span>
-                            <span style="display:flex;gap:4px;">
-                              <button type="button" data-up="${idx}" class="btn btn-sm" style="padding:2px 6px;font-size:11px;" ${idx === 0 || running ? "disabled" : ""}>▲</button>
-                              <button type="button" data-down="${idx}" class="btn btn-sm" style="padding:2px 6px;font-size:11px;" ${idx === program.length - 1 || running ? "disabled" : ""}>▼</button>
-                              <button type="button" data-del="${idx}" class="btn btn-danger btn-sm" style="padding:2px 6px;font-size:11px;" ${running ? "disabled" : ""}>✕</button>
-                            </span>
-                          </div>
-                        `;
-                      })
-                      .join("")
-              }
+          <div>
+            ${
+              showFnBox
+                ? `
+              <div class="dojo-workspace-box" style="border-color:#7c3aed;background:#f5f3ff;">
+                <div class="dojo-hat" style="background:#7c3aed;color:#fff;">
+                  <span>✨ DEFINE [My Spell]</span>
+                  <button type="button" class="dojo-target-badge" data-select-zone="fn">${activeTarget === "fn" ? "🎯 Tap Target" : "+ Select Slot"}</button>
+                </div>
+                ${renderDropZone("fn", fnBody, "Drop or Tap blocks here to define [My Spell]!")}
+              </div>
+            `
+                : ""
+            }
+
+            <div id="codeWorkspace" class="dojo-workspace-box">
+              <div style="font-family:var(--font-mono);font-size:12px;font-weight:900;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span>⚡ MAIN SCRIPT (${totalBlocks} block${totalBlocks === 1 ? "" : "s"})</span>
+                <button type="button" class="dojo-target-badge" data-select-zone="main">${activeTarget === "main" ? "🎯 Tap Target" : "+ Select Main"}</button>
+              </div>
+              <div class="dojo-hat" style="background:#f59e0b;color:#1b2a4a;">
+                <span>🏁 WHEN [▶ RUN CODE] CLICKED</span>
+              </div>
+              ${renderDropZone("main", program, "Drag or tap blocks from the palette to snap them here!")}
             </div>
           </div>
         </div>
       </div>
     `;
 
+    // ===== Toolbar Listeners =====
     rootEl.querySelector("#btnBackDojo")?.addEventListener("click", () => { clearTimers(); gameAudio.playBack(); ctx.goMap(); });
     rootEl.querySelector("#btnVoice")?.addEventListener("click", () => { ctx.toggleVoice(); render(); });
     rootEl.querySelector("#btnSfx")?.addEventListener("click", () => { ctx.toggleSfx(); render(); });
@@ -125,76 +358,255 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
     rootEl.querySelector("#btnResetCode")?.addEventListener("click", () => {
       clearTimers();
       gameAudio.playBack();
-      program = [...(puzzle.initialProgram || [])];
-      currentFrame = executeBlockProgram(puzzle, []).trace[0];
+      program = cloneBlocks(puzzle.initialProgram || []);
+      fnBody = cloneBlocks(puzzle.initialFnBody || []);
+      activeTarget = "main";
+      liveSteps = 1;
+      currentFrame = executeBlockProgram(puzzle, [], []).trace[0];
       statusMsg = puzzle.goal;
       render();
     });
     rootEl.querySelector("#btnHintCode")?.addEventListener("click", () => {
       gameAudio.playClick();
-      const firstBlock = BLOCK_CATALOG[puzzle.solution[0]]?.label || "";
-      statusMsg = `💡 Hint: Try starting with "${firstBlock}" (Par: ${puzzle.par} blocks)!`;
-      gameTts.speak(`Hint: Try starting with ${firstBlock}`);
+      const firstDef = puzzle.solutionFnBody?.length
+        ? `DEFINE [My Spell] with ${BLOCK_CATALOG[puzzle.solutionFnBody[0].type || puzzle.solutionFnBody[0]]?.label || "blocks"}`
+        : BLOCK_CATALOG[puzzle.solution[0]?.type || puzzle.solution[0]]?.label || "Move Forward";
+      statusMsg = `💡 Hint: Try using ${firstDef}! (Par: ≤ ${puzzle.par} total blocks)`;
+      gameTts.speak(`Hint: Try using ${firstDef}`);
       render();
     });
     rootEl.querySelector("#btnRunCode")?.addEventListener("click", runProgram);
 
-    // Palette tap + drag
-    rootEl.querySelectorAll("[data-add-block]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+    // ===== Zone Selection (click any drop zone or target badge to make it activeTarget) =====
+    rootEl.querySelectorAll("[data-select-zone]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        activeTarget = btn.dataset.selectZone;
+        gameAudio.playClick();
+        render();
+      });
+    });
+    rootEl.querySelectorAll("[data-drop-zone]").forEach((zoneEl) => {
+      zoneEl.addEventListener("click", (e) => {
+        // Only change target if user clicked the zone itself or its empty placeholder
+        if (e.target.closest("button, select, .dojo-drag-handle")) return;
+        e.stopPropagation();
+        const zKey = zoneEl.dataset.dropZone;
+        if (zKey && activeTarget !== zKey) {
+          activeTarget = zKey;
+          render();
+        }
+      });
+    });
+
+    // ===== Inline Block Parameter Selects (times, cond, value, delta) =====
+    rootEl.querySelectorAll("[data-param]").forEach((sel) => {
+      sel.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const loc = findBlockAnywhere(sel.dataset.blk);
+        if (!loc) return;
+        const param = sel.dataset.param;
+        const val = param === "cond" ? sel.value : Number(sel.value);
+        loc.block[param] = val;
+        gameAudio.playClick();
+      });
+    });
+
+    // ===== Reorder & Delete Buttons =====
+    rootEl.querySelectorAll("[data-up]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
         if (running) return;
-        gameAudio.playClick();
-        program.push(btn.dataset.addBlock);
-        render();
+        const loc = findBlockAnywhere(btn.dataset.up);
+        if (loc && loc.index > 0) {
+          [loc.list[loc.index - 1], loc.list[loc.index]] = [loc.list[loc.index], loc.list[loc.index - 1]];
+          gameAudio.playClick();
+          render();
+        }
       });
-      btn.addEventListener("dragstart", (e) => {
-        e.dataTransfer?.setData("text/plain", btn.dataset.addBlock);
+    });
+    rootEl.querySelectorAll("[data-down]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (running) return;
+        const loc = findBlockAnywhere(btn.dataset.down);
+        if (loc && loc.index < loc.list.length - 1) {
+          [loc.list[loc.index + 1], loc.list[loc.index]] = [loc.list[loc.index], loc.list[loc.index + 1]];
+          gameAudio.playClick();
+          render();
+        }
+      });
+    });
+    rootEl.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (running) return;
+        const loc = findBlockAnywhere(btn.dataset.del);
+        if (loc) {
+          loc.list.splice(loc.index, 1);
+          ensureValidTarget();
+          gameAudio.playBack();
+          render();
+        }
       });
     });
 
-    // Drop zone
-    const ws = rootEl.querySelector("#codeWorkspace");
-    ws?.addEventListener("dragover", (e) => { e.preventDefault(); ws.style.background = "#eff6ff"; });
-    ws?.addEventListener("dragleave", () => { ws.style.background = ""; });
-    ws?.addEventListener("drop", (e) => {
-      e.preventDefault();
-      ws.style.background = "";
+    // ===== Universal Pointer-Event Drag-and-Drop (Desktop Mouse + Mobile Touch) =====
+    function beginPointerDrag(e, opts) {
       if (running) return;
-      const type = e.dataTransfer?.getData("text/plain");
-      if (type && BLOCK_CATALOG[type]) {
-        gameAudio.playClick();
-        program.push(type);
-        render();
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let dragging = false;
+      let ghostEl = null;
+      let hoveredZoneEl = null;
+      const sourceBlockEl = opts.mode === "move" ? rootEl.querySelector(`[data-block-id="${opts.blockId}"]`) : null;
+
+      function clearHover() {
+        if (hoveredZoneEl) {
+          hoveredZoneEl.classList.remove("dojo-zone-over");
+          hoveredZoneEl = null;
+        }
       }
+
+      function onMove(ev) {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!dragging && Math.hypot(dx, dy) >= 8) {
+          dragging = true;
+          ghostEl = document.createElement("div");
+          ghostEl.className = "dojo-drag-ghost";
+          ghostEl.style.background = opts.color;
+          ghostEl.textContent = opts.label;
+          document.body.appendChild(ghostEl);
+          if (sourceBlockEl) sourceBlockEl.classList.add("dojo-block-dragging");
+        }
+        if (!dragging) return;
+        ev.preventDefault();
+        ghostEl.style.left = `${ev.clientX}px`;
+        ghostEl.style.top = `${ev.clientY}px`;
+
+        // Find the innermost valid [data-drop-zone] under the pointer
+        const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+        let targetZone = null;
+        for (const el of els) {
+          const z = el.closest?.("[data-drop-zone]");
+          if (!z) continue;
+          const zKey = z.dataset.dropZone;
+          if (opts.mode === "move" && isZoneInsideBlock(zKey, opts.blockId)) continue;
+          targetZone = z;
+          break;
+        }
+        if (targetZone !== hoveredZoneEl) {
+          clearHover();
+          if (targetZone) {
+            hoveredZoneEl = targetZone;
+            hoveredZoneEl.classList.add("dojo-zone-over");
+          }
+        }
+      }
+
+      function cleanupDrag() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        if (ghostEl) { ghostEl.remove(); ghostEl = null; }
+        if (sourceBlockEl) sourceBlockEl.classList.remove("dojo-block-dragging");
+        clearHover();
+        activeDragCleanup = null;
+      }
+
+      function computeDropIndex(zoneEl, clientY) {
+        const children = [...zoneEl.children].filter((c) => c.matches?.("[data-block-id]"));
+        for (let i = 0; i < children.length; i++) {
+          const rect = children[i].getBoundingClientRect();
+          if (clientY < rect.top + rect.height / 2) return i;
+        }
+        return children.length;
+      }
+
+      function onUp(ev) {
+        const dropZoneEl = hoveredZoneEl;
+        const wasDragging = dragging;
+        cleanupDrag();
+
+        if (wasDragging) {
+          if (!dropZoneEl) return;
+          const zKey = dropZoneEl.dataset.dropZone;
+          const dropIdx = computeDropIndex(dropZoneEl, ev.clientY);
+          if (opts.mode === "palette") {
+            const blk = createBlock(opts.type);
+            insertIntoZone(zKey, blk, dropIdx);
+            const inner = getDefaultInnerZone(blk);
+            activeTarget = inner || zKey;
+            gameAudio.playClick();
+            render();
+          } else if (opts.mode === "move") {
+            if (isZoneInsideBlock(zKey, opts.blockId)) return;
+            const loc = findBlockAnywhere(opts.blockId);
+            const targetList = getZoneList(zKey);
+            if (!loc || !targetList) return;
+            let adjIdx = dropIdx;
+            if (loc.list === targetList && loc.index < adjIdx) adjIdx -= 1;
+            const [moved] = loc.list.splice(loc.index, 1);
+            targetList.splice(Math.max(0, Math.min(targetList.length, adjIdx)), 0, moved);
+            activeTarget = zKey;
+            gameAudio.playClick();
+            render();
+          }
+        } else if (opts.mode === "palette") {
+          // Quick tap on palette button -> snap into activeTarget!
+          const blk = createBlock(opts.type);
+          insertIntoZone(activeTarget, blk);
+          const inner = getDefaultInnerZone(blk);
+          if (inner) activeTarget = inner;
+          gameAudio.playClick();
+          render();
+        }
+      }
+
+      function onCancel() {
+        cleanupDrag();
+      }
+
+      activeDragCleanup = cleanupDrag;
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+    }
+
+    rootEl.querySelectorAll("[data-palette-type]").forEach((btn) => {
+      btn.addEventListener("pointerdown", (e) => {
+        const type = btn.dataset.paletteType;
+        const def = BLOCK_CATALOG[type];
+        if (!def) return;
+        beginPointerDrag(e, { mode: "palette", type, label: def.label, color: def.color });
+      });
     });
 
-    // Reorder & remove
-    rootEl.querySelectorAll("[data-up]").forEach((b) => b.addEventListener("click", () => {
-      const i = Number(b.dataset.up);
-      if (i > 0) { [program[i - 1], program[i]] = [program[i], program[i - 1]]; gameAudio.playClick(); render(); }
-    }));
-    rootEl.querySelectorAll("[data-down]").forEach((b) => b.addEventListener("click", () => {
-      const i = Number(b.dataset.down);
-      if (i < program.length - 1) { [program[i + 1], program[i]] = [program[i], program[i + 1]]; gameAudio.playClick(); render(); }
-    }));
-    rootEl.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => {
-      program.splice(Number(b.dataset.del), 1);
-      gameAudio.playBack();
-      render();
-    }));
+    rootEl.querySelectorAll("[data-drag-block]").forEach((handle) => {
+      handle.addEventListener("pointerdown", (e) => {
+        const blkId = handle.dataset.dragBlock;
+        const loc = findBlockAnywhere(blkId);
+        if (!loc) return;
+        const def = BLOCK_CATALOG[loc.block.type] || BLOCK_CATALOG.move;
+        beginPointerDrag(e, { mode: "move", blockId: blkId, label: def.label, color: def.color });
+      });
+    });
   }
 
   function syncRunHud() {
     const statusEl = rootEl.querySelector("#dojoStatusMsg");
     if (statusEl) statusEl.textContent = statusMsg;
-    rootEl.querySelectorAll("[data-stack-idx]").forEach((el) => {
-      const i = Number(el.dataset.stackIdx);
-      if (i === activeBlockIdx) {
-        el.style.outline = "4px solid #facc15";
-        el.style.transform = "scale(1.02)";
+    const varEl = rootEl.querySelector("#hudVarSteps");
+    if (varEl) varEl.textContent = `📦 steps = ${liveSteps}`;
+    rootEl.querySelectorAll("[data-block-id]").forEach((el) => {
+      if (activeBlockId && el.dataset.blockId === activeBlockId) {
+        el.classList.add("dojo-block-active");
       } else {
-        el.style.outline = "";
-        el.style.transform = "";
+        el.classList.remove("dojo-block-active");
       }
     });
   }
@@ -202,7 +614,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
   function runProgram() {
     if (running) return;
     if (program.length === 0) {
-      statusMsg = "Snap at least one block into your script before clicking RUN CODE!";
+      statusMsg = "Snap at least one block into MAIN SCRIPT before clicking RUN CODE!";
       gameAudio.playKeyMiss();
       render();
       return;
@@ -210,13 +622,15 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
     clearTimers();
     running = true;
     floatingEffects = [];
+    liveSteps = 1;
     render();
-    const result = executeBlockProgram(puzzle, program);
+    const result = executeBlockProgram(puzzle, program, fnBody);
     result.trace.forEach((step, idx) => {
       const tid = setTimeout(() => {
         currentFrame = step;
         stepStartedAt = performance.now();
-        activeBlockIdx = step.blockIdx;
+        activeBlockId = step.blockId || null;
+        if (typeof step.varSteps === "number") liveSteps = step.varSteps;
         statusMsg = step.msg;
         if (step.bump) {
           gameAudio.playBump();
@@ -240,7 +654,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         if (idx === result.trace.length - 1) {
           const endTid = setTimeout(() => {
             running = false;
-            activeBlockIdx = -1;
+            activeBlockId = null;
             statusMsg = result.reason;
             gameTts.speak(result.reason);
             if (result.won) {
@@ -261,7 +675,8 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
   function handleWin() {
     gameAudio.playEscapeFanfare();
     launchConfettiShower(45);
-    const stars = program.length <= puzzle.par ? 3 : 2;
+    const totalUsed = countBlocks(program, fnBody);
+    const stars = totalUsed <= puzzle.par ? 3 : 2;
     updateProfile(profile.id, (p) => {
       if (!p.solvedPuzzles) p.solvedPuzzles = {};
       p.solvedPuzzles[puzzle.id] = Math.max(p.solvedPuzzles[puzzle.id] || 0, stars);
@@ -275,7 +690,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
       <div class="modal-backdrop">
         <div class="modal-card" style="text-align:center;">
           <h2 style="font-family:var(--font-mono);color:var(--teal-dark);margin:0 0 6px;">${"★".repeat(stars)} CODE EXECUTED! ${"★".repeat(stars)}</h2>
-          <p style="font-size:14px;margin:0 0 10px;">Solved <strong>${esc(puzzle.title)}</strong> in <strong>${program.length} blocks</strong> (Par ≤ ${puzzle.par})!</p>
+          <p style="font-size:14px;margin:0 0 10px;">Solved <strong>${esc(puzzle.title)}</strong> in <strong>${totalUsed} blocks</strong> (Par ≤ ${puzzle.par})!</p>
           <div class="modal-actions" style="justify-content:center;">
             <button type="button" class="btn" id="btnWinMap">🥋 Dojo Map</button>
             ${
@@ -301,7 +716,6 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
       const stepP = Math.min(1, Math.max(0, (now - stepStartedAt) / STEP_MS));
       const ease = 1 - Math.pow(1 - stepP, 3);
 
-      // During a burger hit, keep showing the monster until the burger lands at 55%!
       const useBeforeGrid = currentFrame.action === "burger" && currentFrame.burgerTarget?.hitMonster && stepP < 0.55 && currentFrame.beforeGrid;
       const grid = useBeforeGrid ? currentFrame.beforeGrid : currentFrame.grid;
       const rows = grid.length, cols = grid[0].length;
@@ -338,7 +752,6 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         }
       }
 
-      // Monster happily hopping away after catching the tossed burger!
       if (currentFrame.action === "burger" && currentFrame.burgerTarget?.hitMonster && stepP >= 0.55) {
         const fleeP = (stepP - 0.55) / 0.45;
         const mx = ox + (currentFrame.burgerTarget.x + 0.5 + fleeP * 1.4) * tile;
@@ -349,7 +762,6 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         gctx.restore();
       }
 
-      // Smoothly interpolate hero walking position (or bump bounce!)
       const fx = currentFrame.fromX ?? currentFrame.x;
       const fy = currentFrame.fromY ?? currentFrame.y;
       let drawX = fx + (currentFrame.x - fx) * ease;
@@ -360,7 +772,6 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         drawY += (currentFrame.bumpDy || 0) * bounce;
       }
 
-      // Tiny walking dust puffs behind hero when moving between tiles
       const isMovingStep = (fx !== currentFrame.x || fy !== currentFrame.y) && stepP < 0.9;
       if (isMovingStep) {
         gctx.fillStyle = "rgba(255, 255, 255, 0.72)";
@@ -377,7 +788,6 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         dir: currentFrame.dir || "right"
       });
 
-      // Parabolic flying 🍔 Hamburger toss animation!
       if (currentFrame.action === "burger" && currentFrame.burgerTarget && stepP < 0.7) {
         const bp = Math.min(1, stepP / 0.58);
         const bx = ox + (currentFrame.x + 0.5 + (currentFrame.burgerTarget.x - currentFrame.x) * bp) * tile;
@@ -393,7 +803,6 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         gctx.restore();
       }
 
-      // Floating celebration/impact effects (✨+1💎, 💖😋, 💥)
       floatingEffects = floatingEffects.filter((ef) => now - ef.startedAt < ef.dur);
       for (const ef of floatingEffects) {
         const p = (now - ef.startedAt) / ef.dur;
@@ -411,5 +820,9 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
 
   render();
   rafId = requestAnimationFrame(drawCanvas);
-  return () => { clearTimers(); if (rafId) cancelAnimationFrame(rafId); };
+  return () => {
+    clearTimers();
+    if (activeDragCleanup) activeDragCleanup();
+    if (rafId) cancelAnimationFrame(rafId);
+  };
 }
