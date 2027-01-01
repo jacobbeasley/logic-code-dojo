@@ -197,7 +197,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
       name: nameVal,
       heroId: profile.heroId,
       stars: profile.totalStars,
-      storiesRead: profile.completedStoryIds?.length || 0
+      puzzlesSolved: Object.keys(profile.solvedPuzzles || {}).length
     });
     ctx.refreshState();
     hofForm.hidden = true;
