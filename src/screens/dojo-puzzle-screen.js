@@ -294,6 +294,7 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div id="dojoStatusMsg" style="font-family:var(--font-mono);font-size:13px;font-weight:900;color:var(--ink);">${esc(statusMsg)}</div>
           <div class="hud-group">
+            <button type="button" class="btn btn-gold btn-sm" id="btnReadGoal">🔊 Read</button>
             <button type="button" class="btn btn-sm" id="btnHintCode">💡 Hint</button>
             <button type="button" class="btn btn-sm" id="btnResetCode">↺ Reset</button>
             <button type="button" class="btn btn-primary btn-sm" id="btnRunCode" ${running ? "disabled" : ""} style="font-size:14px;">▶ RUN CODE</button>
@@ -366,13 +367,18 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
       statusMsg = puzzle.goal;
       render();
     });
+    rootEl.querySelector("#btnReadGoal")?.addEventListener("click", () => {
+      gameAudio.playClick();
+      gameTts.speak(statusMsg || `${puzzle.title}. ${puzzle.goal}`, { force: true });
+    });
     rootEl.querySelector("#btnHintCode")?.addEventListener("click", () => {
       gameAudio.playClick();
       const firstDef = puzzle.solutionFnBody?.length
         ? `DEFINE [My Spell] with ${BLOCK_CATALOG[puzzle.solutionFnBody[0].type || puzzle.solutionFnBody[0]]?.label || "blocks"}`
         : BLOCK_CATALOG[puzzle.solution[0]?.type || puzzle.solution[0]]?.label || "Move Forward";
-      statusMsg = `💡 Hint: Try using ${firstDef}! (Par: ≤ ${puzzle.par} total blocks)`;
-      gameTts.speak(`Hint: Try using ${firstDef}`);
+      const hintText = puzzle.hint || `Try using ${firstDef}!`;
+      statusMsg = `💡 Hint: ${hintText} (Par: ≤ ${puzzle.par} total blocks)`;
+      gameTts.speak(`Hint: ${hintText}`);
       render();
     });
     rootEl.querySelector("#btnRunCode")?.addEventListener("click", runProgram);
@@ -641,10 +647,11 @@ export function renderDojoPuzzleScreen(rootEl, ctx, puzzleId) {
         } else if (step.action === "burger") {
           gameAudio.playClick();
           if (step.burgerTarget?.hitMonster) {
-            setTimeout(() => {
+            const burgerTid = setTimeout(() => {
               gameAudio.playStarDing?.(4);
               floatingEffects.push({ x: step.burgerTarget.x, y: step.burgerTarget.y, icon: "💖😋", startedAt: performance.now(), dur: 700 });
             }, Math.floor(STEP_MS * 0.55));
+            runTimers.push(burgerTid);
           }
         } else if (idx > 0) {
           gameAudio.playStep();

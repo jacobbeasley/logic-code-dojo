@@ -22,7 +22,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
   gameAudio.playBgm("./assets/music/victory.mp3");
   gameAudio.playLevelComplete();
   launchConfettiShower(60);
-  gameTts.speak(`Hooray ${profile.name}! You finished all 7 worlds and ran straight into a giant hug with Mom and Dad!`);
+  gameTts.speak(`Hooray ${profile.name}! You finished the Dojo Coding Puzzles and ran straight into a giant hug with Mom and Dad!`);
 
   let startTime = performance.now();
   let rafId = null;
@@ -31,6 +31,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
   let hofSaved = false;
   let skipped = false;
   const targetStars = profile.totalStars || 0;
+  const state = ctx.getState();
 
   rootEl.innerHTML = `
     <div class="hud-bar">
@@ -38,6 +39,9 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
         <span class="hud-title">👑 GRAND VICTORY CELEBRATION!</span>
       </div>
       <div class="hud-group">
+        <button type="button" class="btn btn-icon" id="btnVoice">${state.settings.voiceEnabled !== false ? "🗣️ON" : "🗣️OFF"}</button>
+        <button type="button" class="btn btn-icon" id="btnSfx">${state.settings.sfxMuted ? "🔇" : "🔊"}</button>
+        <button type="button" class="btn btn-icon" id="btnBgm">${state.settings.bgmEnabled ? "🎵ON" : "🎵OFF"}</button>
         <button type="button" class="btn btn-sm" id="btnSkipCutscene">Skip ⏭</button>
       </div>
     </div>
@@ -45,7 +49,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
     <div class="pixel-panel" style="padding:12px;margin-bottom:12px;">
       <canvas id="cutsceneCanvas" class="chase-canvas" width="840" height="250" style="height:clamp(180px, 32vw, 250px);"></canvas>
       <div id="cutsceneCaption" style="text-align:center;font-family:var(--font-mono);font-weight:900;font-size:15px;margin-top:10px;min-height:24px;">
-        ${esc(profile.name)} conquered all 7 worlds!
+        ${esc(profile.name)} conquered the Dojo Coding Puzzles!
       </div>
     </div>
 
@@ -143,7 +147,7 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
       dadX = W - 20 - p * 340;
       momX = W + 50 - p * 340;
       parentHop = -Math.abs(Math.sin(elapsed * 10)) * 8;
-      captionEl.textContent = `🏃 ${profile.name} escaped all 7 worlds!`;
+      captionEl.textContent = `🏃 ${profile.name} mastered the Dojo Coding Puzzles!`;
     } else if (elapsed < 4.8) {
       heroX = 415; dadX = 468; momX = 528;
       heroMode = "idle";
@@ -205,6 +209,18 @@ export function renderCutsceneScreen(rootEl, ctx, completedLevel) {
     launchConfettiShower(40);
   };
 
+  rootEl.querySelector("#btnVoice")?.addEventListener("click", (e) => {
+    const st = ctx.toggleVoice();
+    e.currentTarget.textContent = st.settings.voiceEnabled !== false ? "🗣️ON" : "🗣️OFF";
+  });
+  rootEl.querySelector("#btnSfx")?.addEventListener("click", (e) => {
+    const st = ctx.toggleSfx();
+    e.currentTarget.textContent = st.settings.sfxMuted ? "🔇" : "🔊";
+  });
+  rootEl.querySelector("#btnBgm")?.addEventListener("click", (e) => {
+    const st = ctx.toggleBgm("./assets/music/victory.mp3");
+    e.currentTarget.textContent = st.settings.bgmEnabled ? "🎵ON" : "🎵OFF";
+  });
   rootEl.querySelector("#btnCutsceneSaveHof")?.addEventListener("click", saveHof);
   rootEl.querySelector("#cutsceneHofName")?.addEventListener("keydown", (e) => { if (e.key === "Enter") saveHof(); });
   rootEl.querySelector("#btnCutsceneMap")?.addEventListener("click", () => { gameAudio.playClick(); ctx.goWorldMap(); });

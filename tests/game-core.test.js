@@ -35,7 +35,12 @@ test("all 7 Coding Worlds and all 14 composable C-block puzzles are 100% solvabl
       const broken = executeBlockProgram(p, p.initialProgram || [], p.initialFnBody || []);
       assert.equal(broken.won, false, `Debug puzzle ${p.id} initialProgram should NOT already win!`);
     }
+    assert.ok(typeof p.hint === "string" && p.hint.trim().length > 10, `Puzzle ${p.id} needs a tailored hint`);
   }
+  const dbg1 = PUZZLES.find((p) => p.id === "dbg-1");
+  const dbg2 = PUZZLES.find((p) => p.id === "dbg-2");
+  assert.ok(dbg1.hint.includes("Turn Right"), "dbg-1 hint should point out replacing Turn Left with Turn Right");
+  assert.ok(dbg2.hint.includes("Toss Burger"), "dbg-2 hint should point out adding Toss Burger");
 });
 
 test("composable C-block engine: nested repeat, if_else, variables, functions & infinite loop guard", () => {
